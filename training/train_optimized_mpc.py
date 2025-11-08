@@ -578,6 +578,19 @@ def train_worker(rank: int, world_size: int, args: argparse.Namespace):
         
         # 计算类别权重 ✅
         class_weights = compute_class_weights(train_dataset, num_classes=9)
+        
+        # ⭐ 修复：限制权重上限，防止稀有类别主导loss
+        # 之前: 类别3权重=61.30, 类别5权重=40.44 (太高!)
+        # 现在: 所有权重 <= 10.0
+        MAX_WEIGHT = 10.0
+        class_weights = torch.clamp(class_weights, max=MAX_WEIGHT)
+        
+        if rank == 0:
+            print("\n🎯 调整后的类别权重统计:")
+            print("   (限制上限为 10.0，防止稀有类别主导)")
+            for i, w in enumerate(class_weights):
+                print(f"   类别 {i}: 权重={w:.4f}")
+        
         class_weights = class_weights.to(device)
         
         # 创建数据加载器
@@ -746,6 +759,22 @@ def train_worker(rank: int, world_size: int, args: argparse.Namespace):
                     is_healthy = grad_monitor.log_gradients(model)
                     if not is_healthy:
                         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                    
+                    # ⭐ 梯度范数监控
+                    with torch.no_grad():
+                        grad_norm = 0.0
+                        for p in model.parameters():
+                            if p.grad is not None:
+                                grad_norm += p.grad.data.norm(2).item() ** 2
+                        grad_norm = grad_norm ** 0.5
+                        
+                        # 检查异常梯度
+                        if grad_norm > 10.0:
+                            if rank == 0:
+                                print(f"   ⚠️ 警告: 梯度范数过大 = {grad_norm:.4f} (建议 < 1.0)")
+                        elif grad_norm < 0.0001:
+                            if rank == 0:
+                                print(f"   ⚠️ 警告: 梯度范数过小 = {grad_norm:.6f} (建议 > 0.001)")
                     
                     optimizer.step()
                     scheduler.step()

@@ -414,6 +414,7 @@ class OptimizedMPCGPT2Model(nn.Module):
         
         self.config = config
         self.mode = mode
+        self.step_counter = 0  # ✅ 添加步数计数器用于调试日志
         
         # GPT-2 Transformer
         gpt2_config = config.to_gpt2_config()
@@ -459,9 +460,163 @@ class OptimizedMPCGPT2Model(nn.Module):
         print(f"  - Plan Head模式: {self.mode}")
         print(f"{'='*70}\n")
     
+    def _log_prediction_diversity(
+        self,
+        plan: torch.Tensor,
+        action_labels: Optional[torch.Tensor] = None
+    ):
+        """
+        详细的调试日志：显示Plan预测的完整信息
+        
+        Args:
+            plan: [batch, 144] Plan输出
+            action_labels: [batch, 16] 真实标签
+        """
+        with torch.no_grad():
+            bs = plan.size(0)
+            sample_idx = 0  # 只分析第一个样本
+            
+            print("\n" + "="*80)
+            print(f"🔍 优化MPC GPT-2 - 调试日志 ({self.mode}模式)")
+            print("="*80)
+            
+            # ========== 1. Plan输出分析 ==========
+            print(f"\n📊 Plan输出分析")
+            plan_reshaped = plan.view(bs, 16, 9)  # [batch, 16, 9]
+            logits = plan_reshaped[sample_idx]  # [16, 9]
+            predictions = logits.argmax(dim=-1)  # [16]
+            
+            print(f"   Plan形状: {plan.shape} -> reshape为 {plan_reshaped.shape}")
+            print(f"   含义: 16个时间步，每步预测9个动作类别的logits")
+            
+            # ========== 2. 动作预测分析 ==========
+            print(f"\n🎯 动作预测")
+            unique_actions = predictions.unique()
+            action_counts = torch.bincount(predictions, minlength=9)
+            
+            print(f"   唯一动作数: {len(unique_actions)} / 16")
+            print(f"   预测序列: {predictions.tolist()}")
+            
+            # 打印真实标签序列进行对比
+            if action_labels is not None:
+                labels = action_labels[sample_idx]  # [16]
+                print(f"   真实序列: {labels.tolist()}")
+            else:
+                print(f"   真实序列: [未传递] ⚠️ action_labels 为 None - 检查 forward() 调用")
+            
+            # 动作名称映射
+            action_names = ['W+D', 'W', 'W+A', 'D', '-', 'A', 'S+D', 'S', 'S+A']
+            
+            print(f"\n   动作分布:")
+            for action_id, count in enumerate(action_counts):
+                if count > 0:
+                    action_name = action_names[action_id] if action_id < 9 else f"Action{action_id}"
+                    percentage = count.item() / 16 * 100
+                    print(f"      {action_name}: {count.item()} 次 ({percentage:.1f}%)")
+            
+            # ========== 3. Logits分析 ==========
+            print(f"\n📈 Logits统计")
+            logits_mean = logits.mean().item()
+            logits_std = logits.std().item()
+            logits_max = logits.max().item()
+            logits_min = logits.min().item()
+            
+            print(f"   均值: {logits_mean:.4f}")
+            print(f"   标准差: {logits_std:.4f}")
+            print(f"   最大值: {logits_max:.4f}")
+            print(f"   最小值: {logits_min:.4f}")
+            
+            # 检查logits的置信度
+            probs = torch.softmax(logits, dim=-1)  # [16, 9]
+            max_probs = probs.max(dim=-1).values  # [16]
+            avg_max_prob = max_probs.mean().item()
+            
+            print(f"\n   预测置信度:")
+            print(f"   平均最大概率: {avg_max_prob:.4f}")
+            if avg_max_prob > 0.9:
+                print(f"   🟢 置信度很高 (>0.9)")
+            elif avg_max_prob > 0.7:
+                print(f"   🟡 置信度中等 (>0.7)")
+            else:
+                print(f"   🔴 置信度较低 (<0.7)")
+            
+            # ========== 4. 与标签对比 ==========
+            if action_labels is not None:
+                labels = action_labels[sample_idx]  # [16]
+                label_counts = torch.bincount(labels, minlength=9)
+                
+                print(f"\n   真实标签分布:")
+                for action_id, count in enumerate(label_counts):
+                    if count > 0:
+                        action_name = action_names[action_id] if action_id < 9 else f"Action{action_id}"
+                        percentage = count.item() / 16 * 100
+                        print(f"      {action_name}: {count.item()} 次 ({percentage:.1f}%)")
+                
+                # 准确率
+                correct = (predictions == labels).sum().item()
+                accuracy = correct / 16 * 100
+                print(f"\n   📊 预测准确率: {correct}/16 ({accuracy:.1f}%)")
+                
+                # 详细对比
+                print(f"\n   预测 vs 标签对比:")
+                print(f"   时间步  预测    标签    正确?   置信度")
+                for t in range(16):
+                    pred_name = action_names[predictions[t].item()]
+                    label_name = action_names[labels[t].item()]
+                    match = "✓" if predictions[t] == labels[t] else "✗"
+                    confidence = max_probs[t].item()
+                    print(f"      {t:2d}     {pred_name:4s}    {label_name:4s}     {match}      {confidence:.3f}")
+            
+            # ========== 5. 问题诊断 ==========
+            print(f"\n🔍 问题诊断:")
+            
+            issues = []
+            
+            # 检查动作多样性
+            if len(unique_actions) == 1:
+                issues.append("🔴 严重: 16个动作完全相同！")
+            elif len(unique_actions) < 5:
+                issues.append(f"🟠 动作多样性较低 ({len(unique_actions)}/16)")
+            elif len(unique_actions) < 10:
+                issues.append(f"🟡 动作多样性中等 ({len(unique_actions)}/16)")
+            
+            # 检查logits范围
+            if logits_std < 0.1:
+                issues.append("🔴 Logits标准差过小，可能未充分训练")
+            elif logits_std < 0.5:
+                issues.append("🟠 Logits标准差偏小")
+            
+            # 检查置信度
+            if avg_max_prob < 0.3:
+                issues.append("🔴 预测置信度过低，模型不确定")
+            elif avg_max_prob < 0.5:
+                issues.append("🟠 预测置信度偏低")
+            
+            if issues:
+                for issue in issues:
+                    print(f"   {issue}")
+            else:
+                print(f"   ✅ 所有指标正常！")
+                print(f"   - 动作多样性: 优秀 ({len(unique_actions)}/16)")
+                print(f"   - Logits分布: 正常")
+                print(f"   - 预测置信度: 良好")
+            
+            print("="*80 + "\n")
+    
     def forward(self, input_ids: torch.Tensor, attention_mask: Optional[torch.Tensor] = None,
                 action_labels: Optional[torch.Tensor] = None, return_dict: bool = True) -> Dict:
-        """前向传播"""
+        """
+        前向传播
+        
+        Args:
+            input_ids: [batch, seq_len] 输入token IDs
+            attention_mask: [batch, seq_len] 注意力mask (可选)
+            action_labels: [batch, 16] 动作标签 (可选，用于调试)
+            return_dict: 是否返回字典格式
+            
+        Returns:
+            字典或元组，包含 logits 和 plan
+        """
         
         # GPT-2编码
         transformer_outputs = self.transformer(
@@ -479,6 +634,11 @@ class OptimizedMPCGPT2Model(nn.Module):
         # Plan Head
         plan = self.plan_head(last_hidden)
         
+        # ✅ 添加调试日志 - 每100步打印一次详细信息
+        if self.training and self.step_counter % 100 == 0:
+            self._log_prediction_diversity(plan, action_labels)
+        self.step_counter += 1
+        
         if return_dict:
             return {
                 'logits': logits,
@@ -489,9 +649,40 @@ class OptimizedMPCGPT2Model(nn.Module):
         
         return logits, plan
     
+    def predict_plan(self, input_ids: torch.Tensor, 
+                    attention_mask: Optional[torch.Tensor] = None,
+                    reshape: bool = True) -> torch.Tensor:
+        """
+        推理接口：只返回plan
+        
+        ✅ 与 gpt2_commaai_style.py 统一的推理接口
+        
+        Args:
+            input_ids: [batch, seq_len] 输入token IDs
+            attention_mask: [batch, seq_len] 注意力mask (可选)
+            reshape: 是否reshape为 [batch, 16, 9]
+            
+        Returns:
+            plan: [batch, plan_dim] 或 [batch, 16, 9]
+        """
+        self.eval()
+        with torch.no_grad():
+            outputs = self.forward(input_ids, attention_mask, return_dict=True)
+            plan = outputs['plan']
+            
+            if reshape:
+                batch_size = plan.size(0)
+                plan = plan.view(batch_size, 16, 9)  # 16步 × 9个动作类别
+            
+            return plan
+    
     def efficient_predict(self, input_ids: torch.Tensor, 
                          use_cache: bool = True) -> torch.Tensor:
-        """高效推理"""
+        """
+        高效推理（兼容旧接口）
+        
+        ✅ 保留此方法用于向后兼容
+        """
         with torch.no_grad():
             transformer_outputs = self.transformer(input_ids=input_ids)
             last_hidden = transformer_outputs.last_hidden_state[:, -1, :]
@@ -504,16 +695,44 @@ class OptimizedMPCGPT2Model(nn.Module):
             return plan.view(-1, 16, 9)
     
     def get_model_info(self) -> Dict:
-        """获取模型统计信息"""
+        """
+        获取模型统计信息
+        
+        ✅ 与 gpt2_commaai_style.py 统一的信息获取接口
+        """
         total_params = sum(p.numel() for p in self.parameters())
         trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
+        
+        # ✅ 统计各部分参数
+        transformer_params = sum(p.numel() for p in self.transformer.parameters())
+        lm_head_params = sum(p.numel() for p in self.lm_head.parameters())
+        plan_head_params = sum(p.numel() for p in self.plan_head.parameters())
         
         return {
             'total_params': total_params,
             'trainable_params': trainable_params,
+            'transformer_params': transformer_params,
+            'lm_head_params': lm_head_params,
+            'plan_head_params': plan_head_params,
             'model_size_mb': total_params * 4 / (1024 ** 2),
-            'mode': self.mode
+            'mode': self.mode,
+            'config': self.config
         }
+    
+    def print_model_info(self):
+        """打印详细模型信息"""
+        info = self.get_model_info()
+        
+        print(f"\n{'='*70}")
+        print(f"优化MPC GPT-2 模型统计信息 ({self.mode}模式)")
+        print(f"{'='*70}")
+        print(f"总参数量: {info['total_params']:,}")
+        print(f"  - Transformer: {info['transformer_params']:,}")
+        print(f"  - LM Head: {info['lm_head_params']:,}")
+        print(f"  - Plan Head ({self.mode}): {info['plan_head_params']:,}")
+        print(f"可训练参数: {info['trainable_params']:,}")
+        print(f"模型大小: {info['model_size_mb']:.2f} MB (FP32)")
+        print(f"{'='*70}\n")
 
 
 def create_optimized_model(mode: str = 'balanced', 
@@ -527,33 +746,55 @@ def create_optimized_model(mode: str = 'balanced',
 
 
 if __name__ == "__main__":
-    print("测试优化的MPC GPT-2模型")
-    print("="*70)
+    print("\n" + "="*70)
+    print("测试 优化的MPC GPT-2 模型")
+    print("="*70 + "\n")
+    
+    # 获取设备
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"使用设备: {device}\n")
     
     # 测试三种模式
     for mode in ['efficient', 'accurate', 'balanced']:
-        print(f"\n🧪 测试 {mode} 模式...")
+        print(f"\n{'='*70}")
+        print(f"🧪 测试 {mode} 模式...")
+        print(f"{'='*70}")
+        
         model = create_optimized_model(mode=mode)
-        model.cuda().eval()
+        model.to(device).eval()
         
         # 测试输入
         batch_size = 2
         seq_len = 2607
-        input_ids = torch.randint(0, 1024, (batch_size, seq_len)).cuda()
+        input_ids = torch.randint(0, 1024, (batch_size, seq_len)).to(device)
+        action_labels = torch.randint(0, 9, (batch_size, 16)).to(device)  # ✅ 添加标签用于调试
         
         # 前向传播
-        outputs = model(input_ids, return_dict=True)
-        print(f"✅ Plan形状: {outputs['plan_reshaped'].shape}")
+        outputs = model(input_ids, action_labels=action_labels, return_dict=True)
+        print(f"\n✅ Plan形状: {outputs['plan_reshaped'].shape}")
+        print(f"   预期: torch.Size([2, 16, 9])")
         
-        # 高效推理
+        # 新推理接口 (predict_plan)
+        plan_new = model.predict_plan(input_ids, reshape=True)
+        print(f"✅ predict_plan(): {plan_new.shape}")
+        
+        # 旧推理接口 (efficient_predict) - 向后兼容
         if hasattr(model.plan_head, 'fast_inference'):
             plan_fast = model.efficient_predict(input_ids, use_cache=False)
-            print(f"✅ 高效推理: {plan_fast.shape}")
+            print(f"✅ efficient_predict(): {plan_fast.shape}")
         
         # 模型信息
+        print(f"\n📊 模型信息:")
         info = model.get_model_info()
-        print(f"✅ 参数量: {info['total_params']:,}")
+        print(f"   总参数量: {info['total_params']:,}")
+        print(f"   - Transformer: {info['transformer_params']:,}")
+        print(f"   - LM Head: {info['lm_head_params']:,}")
+        print(f"   - Plan Head: {info['plan_head_params']:,}")
+        print(f"   可训练参数: {info['trainable_params']:,}")
+        print(f"   模型大小: {info['model_size_mb']:.2f} MB")
     
-    print("\n✅ 所有测试通过！")
+    print(f"\n{'='*70}")
+    print("✅ 所有测试通过！")
+    print(f"{'='*70}\n")
 
 

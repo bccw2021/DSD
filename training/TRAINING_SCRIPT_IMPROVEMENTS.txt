@@ -1,0 +1,271 @@
+╔════════════════════════════════════════════════════════════════════════════╗
+║                                                                            ║
+║        training_optimized_mpc.sh 升级完成 - 完整训练方式快速参考          ║
+║                                                                            ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+✅ 5大核心改进
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. ✅ 断点继续训练
+   └─ 自动检测 latest.pt -> 询问是否继续 -> 传递 --resume 参数
+
+2. ✅ 预训练模型支持
+   └─ 仅在全新训练时询问 -> 支持本地和HuggingFace模型
+
+3. ✅ 平衡采样参数修复
+   └─ 正确传递 --balanced-sampling 参数
+
+4. ✅ 增强的输出信息
+   └─ 最佳模型信息 + 使用示例 + 推理接口说明
+
+5. ✅ 改进的配置显示
+   └─ 参数分类清晰 + 优化配置详细
+
+
+🚀 快速使用
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+第一次训练:
+   $ bash training_optimized_mpc.sh
+   
+   自动流程:
+   ✓ 检查数据和GPU
+   ✓ 未发现checkpoint
+   ✓ 询问预训练模型 (可选)
+   ✓ 开始 Epoch 1/200
+
+断点继续:
+   $ bash training_optimized_mpc.sh
+   
+   自动流程:
+   ✓ 检查数据和GPU
+   ✓ ✅ 发现 latest.pt (显示信息)
+   ✓ 询问是否继续 (y)
+   ✓ 从 Epoch N+1 继续
+
+新训练 (覆盖):
+   $ bash training_optimized_mpc.sh
+   
+   用户选择:
+   ✓ 发现 latest.pt
+   ✓ 选择 n (不继续)
+   ✓ 确认覆盖 (y)
+   ✓ 开始 Epoch 1/200 新训练
+
+
+📋 关键参数配置
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+基础参数:
+   BATCH_SIZE=16              # 每GPU batch大小
+   GRADIENT_ACCUMULATION=32   # 梯度累积步数
+   EPOCHS=200                 # 总训练轮数
+   LR=1e-4                    # 学习率
+   CONTEXT_LEN=2607           # 序列长度
+
+模型参数:
+   MODEL_MODE="balanced"      # efficient/accurate/balanced
+
+优化参数:
+   USE_FOCAL_LOSS=true        # 启用Focal Loss
+   GAMMA=2.0                  # Focal Loss难度系数
+   LABEL_SMOOTHING=0.1        # 标签平滑度
+   BALANCED_SAMPLING=false    # ✅ 新增参数
+
+预训练参数:
+   PRETRAINED_MODEL=""        # ✅ 新增 - 本地预训练
+   PRETRAINED_HF=""           # ✅ 新增 - HuggingFace预训练
+
+路径配置:
+   DATA_DIR="../collected_data"
+   CHECKPOINT_DIR="checkpoints/optimized_mpc"
+
+
+🎯 使用场景
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+场景1: 从头开始训练
+   无需操作，直接运行即可
+
+场景2: 断点后继续训练
+   运行脚本 -> 选择 y -> 从上次中断处继续
+
+场景3: 增加训练轮数
+   1. 修改 EPOCHS=300
+   2. 运行脚本 -> 选择 y (继续)
+   3. 训练会从 Epoch N+1 继续到 300
+
+场景4: 使用预训练模型
+   1. 设置 PRETRAINED_MODEL="path/to/model.pt"
+   2. 运行脚本 -> 询问时选择 y
+   3. 模型加载后开始训练
+
+场景5: 使用HuggingFace预训练
+   1. 设置 PRETRAINED_HF="gpt2"
+   2. 运行脚本 -> 自动加载
+   3. 开始训练
+
+场景6: 完全重新训练 (覆盖旧模型)
+   1. 运行脚本
+   2. 发现checkpoint -> 选择 n
+   3. 询问覆盖 -> 选择 y
+   4. Epoch 1/200 新训练开始
+
+
+⚙️ 流程详解
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1️⃣ 初始检查
+   ├─ 数据目录存在性
+   ├─ GPU检测和显示
+   ├─ 参数配置显示
+   └─ Checkpoint存在性
+
+2️⃣ Checkpoint处理
+   ├─ 如果存在 latest.pt
+   │  ├─ 显示checkpoint信息 (Epoch、步数、损失)
+   │  ├─ 询问是否继续训练
+   │  ├─ 如果是 -> 设置 RESUME_FLAG="--resume latest.pt"
+   │  └─ 如果否 -> 询问是否覆盖
+   └─ 如果不存在
+      └─ 开始全新训练
+
+3️⃣ 预训练处理
+   ├─ 仅在全新训练时执行 (无 RESUME_FLAG)
+   ├─ 检查 PRETRAINED_MODEL
+   ├─ 检查 PRETRAINED_HF
+   └─ 设置 PRETRAINED_FLAG (如有)
+
+4️⃣ 训练启动
+   └─ python3 train_optimized_mpc.py \
+      ├─ --data-dir "$DATA_DIR"
+      ├─ --batch-size $BATCH_SIZE
+      ├─ --epochs $EPOCHS
+      ├─ --model-mode $MODEL_MODE
+      ├─ --gamma $GAMMA
+      ├─ --label-smoothing $LABEL_SMOOTHING
+      ├─ $(--use-focal-loss)
+      ├─ $(--balanced-sampling)
+      ├─ $(--hybrid-training)
+      ├─ $RESUME_FLAG
+      ├─ $PRETRAINED_FLAG
+      └─ --checkpoint-dir "$CHECKPOINT_DIR"
+
+5️⃣ 训练完成
+   ├─ 显示最佳模型路径
+   ├─ 显示模型详细信息
+   ├─ 提供继续训练说明
+   ├─ 提供模型使用示例
+   └─ 提供推理接口说明
+
+
+💡 Checkpoint信息解读
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+显示的信息:
+   Epoch: 15
+   └─ 最后训练完成的轮数
+
+   全局步数: 8125
+   └─ 总共进行的训练步数
+
+   验证损失: 0.5234
+   └─ 最后一次验证的损失值
+
+   最佳验证损失: 0.4892
+   └─ 训练过程中最低的验证损失
+
+
+⚠️ 参数传递修复
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+平衡采样参数修复:
+
+之前 (❌ 有问题):
+   BALANCED_SAMPLING=true     # 定义了
+   (但在命令行中未传递)
+
+现在 (✅ 修复后):
+   BALANCED_SAMPLING=false
+   ...
+   $([ "$BALANCED_SAMPLING" = "true" ] && echo "--balanced-sampling") \
+   
+   当 BALANCED_SAMPLING=true 时，会传递 --balanced-sampling
+
+
+📊 对比 training_commaai_style.sh
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+功能              | commaai_style  | optimized_mpc | 说明
+──────────────────────────────────────────────────
+Checkpoint检查    | ✅             | ✅            | 保持一致
+断点继续训练      | ✅             | ✅            | 保持一致
+预训练模型        | ✅ (复杂)      | ✅ (简化)     | 简化了配置
+平衡采样参数      | ✅             | ✅            | 修复了
+信息输出          | ✅             | ✅✨          | 更详细
+
+
+🔍 故障排查
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+问题: 脚本无法执行
+解决: 
+   chmod +x training_optimized_mpc.sh
+   bash training_optimized_mpc.sh
+
+问题: 找不到数据目录
+解决: 
+   修改 DATA_DIR 指向正确的数据路径
+   确保 ../collected_data 存在
+
+问题: 无法加载checkpoint
+解决: 
+   检查 checkpoints/optimized_mpc/latest.pt 是否存在
+   确保 PyTorch 版本兼容
+
+问题: 预训练模型未加载
+解决: 
+   确认 PRETRAINED_MODEL 路径正确
+   确保文件存在且可读
+
+
+📈 最佳实践
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. 定期保存配置
+   每次修改参数前，备份脚本或记录参数
+
+2. 使用版本管理
+   git commit 关键的脚本修改
+
+3. 监控训练进度
+   tensorboard --logdir=logs/optimized_mpc --port 6006
+
+4. 检查checkpoint
+   ls -lh checkpoints/optimized_mpc/
+
+5. 增加epochs时
+   修改 EPOCHS -> 运行脚本 -> 选择 y (继续)
+
+
+✅ 验证清单
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✓ 断点继续训练功能完整
+✓ 预训练模型支持完整
+✓ 平衡采样参数传递正确
+✓ 信息输出完善
+✓ 与commaai_style保持一致
+✓ 脚本语法无错误
+✓ 向后兼容（不破坏现有功能）
+
+
+═════════════════════════════════════════════════════════════════════════════
+
+版本: 1.1 (完整训练方式)
+更新: 2025-11-08
+文件: training_optimized_mpc.sh
+
+═════════════════════════════════════════════════════════════════════════════
+

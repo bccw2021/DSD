@@ -107,16 +107,23 @@ class DistillationLoss(nn.Module):
         计算蒸馏损失
         
         Args:
-            student_logits: 学生模型的logits (batch, seq_len, vocab_size)
-            teacher_logits: 教师模型的logits (batch, seq_len, vocab_size)
-            labels: 真实标签 (batch, seq_len)
+            student_logits: 学生模型的logits (batch, horizon, action_dim)
+            teacher_logits: 教师模型的logits (batch, horizon, action_dim)
+            labels: 真实标签 (batch, horizon)
         
         Returns:
             总损失和损失字典
         """
+        # 处理输入形状：(batch, horizon, action_dim) 
+        # 重塑为 (batch*horizon, action_dim) 用于损失计算
+        batch_size, horizon, action_dim = student_logits.shape
+        student_logits_flat = student_logits.reshape(batch_size * horizon, action_dim)
+        teacher_logits_flat = teacher_logits.reshape(batch_size * horizon, action_dim)
+        labels_flat = labels.reshape(-1)
+        
         # KL散度损失（蒸馏）
-        student_log_probs = F.log_softmax(student_logits / self.temperature, dim=-1)
-        teacher_probs = F.softmax(teacher_logits / self.temperature, dim=-1)
+        student_log_probs = F.log_softmax(student_logits_flat / self.temperature, dim=-1)
+        teacher_probs = F.softmax(teacher_logits_flat / self.temperature, dim=-1)
         
         kl_loss = F.kl_div(
             student_log_probs,
@@ -126,8 +133,8 @@ class DistillationLoss(nn.Module):
         
         # 交叉熵损失（任务损失）
         ce_loss = F.cross_entropy(
-            student_logits.reshape(-1, student_logits.shape[-1]),
-            labels.reshape(-1),
+            student_logits_flat,
+            labels_flat,
             ignore_index=-100
         )
         
@@ -188,17 +195,25 @@ class DistillationTrainer:
         
         # 学生模型前向传播
         student_outputs = self.student_model(input_ids, return_dict=True)
-        student_plan_logits = student_outputs['plan_logits']  # (batch, seq_len, vocab_size)
+        # 模型返回 'plan' (batch, horizon * action_dim) 即 (batch, 144)
+        student_plan = student_outputs['plan']  # (batch, 144)
+        # 重塑为 (batch, horizon, action_dim) 即 (batch, 16, 9)
+        batch_size = student_plan.size(0)
+        student_plan_reshaped = student_plan.view(batch_size, 16, 9)
         
         # 教师模型前向传播
         input_ids_np = input_ids.cpu().numpy()
         teacher_outputs = self.teacher_model.forward(input_ids_np)
-        teacher_logits = torch.from_numpy(teacher_outputs[self.teacher_model.output_names[0]]).to(self.device)
+        # 教师模型输出也需要重塑为 (batch, 16, 9)
+        teacher_plan = teacher_outputs[self.teacher_model.output_names[1]] if len(self.teacher_model.output_names) > 1 else teacher_outputs[self.teacher_model.output_names[0]]
+        teacher_plan_reshaped = torch.from_numpy(teacher_plan).to(self.device)
+        if teacher_plan_reshaped.dim() == 2 and teacher_plan_reshaped.size(-1) == 144:
+            teacher_plan_reshaped = teacher_plan_reshaped.view(batch_size, 16, 9)
         
         # 计算蒸馏损失
         loss, loss_dict = self.distillation_loss(
-            student_plan_logits,
-            teacher_logits,
+            student_plan_reshaped,
+            teacher_plan_reshaped,
             action_labels
         )
         

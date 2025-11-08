@@ -1,0 +1,248 @@
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║                                                                            ║
+║         🎓 蒸馏训练参数快速参考卡 - training_with_distillation.sh        ║
+║                                                                            ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+📋 五个关键参数
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 1. BATCH_SIZE (每GPU批大小)                                                │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ 默认值:      4                                                              │
+│ 范围:        1-16 (取决于显存)                                             │
+│ 推荐值:      2-8                                                            │
+│                                                                              │
+│ 选择:                                                                        │
+│   8GB显存   → BATCH_SIZE=2                                                  │
+│   16GB显存  → BATCH_SIZE=4                                                  │
+│   24GB显存  → BATCH_SIZE=8                                                  │
+│   40GB显存  → BATCH_SIZE=16                                                 │
+│                                                                              │
+│ 用途:                                                                        │
+│   Batch越大 → 训练越快，但显存消耗越多                                     │
+│   Batch越小 → 显存占用少，但训练慢                                          │
+│                                                                              │
+│ 设置方式:                                                                    │
+│   export BATCH_SIZE=4                                                       │
+│   bash training_with_distillation.sh                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 2. EPOCHS (训练轮数)                                                        │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ 默认值:      100                                                            │
+│ 范围:        1-500                                                          │
+│ 推荐值:      50-200                                                         │
+│                                                                              │
+│ 选择:                                                                        │
+│   快速测试  → EPOCHS=5-10      (5-15分钟)                                   │
+│   标准训练  → EPOCHS=100       (5-8小时)                                    │
+│   长期训练  → EPOCHS=200-300   (10-20小时)                                  │
+│                                                                              │
+│ 用途:                                                                        │
+│   更多epochs → 模型更精确，但需要更多时间                                  │
+│   较少epochs → 快速完成，但精度可能不够                                     │
+│                                                                              │
+│ 设置方式:                                                                    │
+│   export EPOCHS=100                                                         │
+│   bash training_with_distillation.sh                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 3. CHECKPOINT_DIR (检查点保存目录)                                          │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ 默认值:      checkpoints/distilled                                          │
+│ 类型:        字符串 (相对路径或绝对路径)                                     │
+│                                                                              │
+│ 用途:                                                                        │
+│   保存训练过程中的模型检查点                                                │
+│   便于恢复训练或对比多个实验                                                │
+│                                                                              │
+│ 设置方式:                                                                    │
+│   # 默认目录                                                                │
+│   export CHECKPOINT_DIR=checkpoints/distilled                               │
+│                                                                              │
+│   # 自定义目录 (好的实践)                                                   │
+│   export CHECKPOINT_DIR=checkpoints/exp_20251108_trial1                     │
+│                                                                              │
+│   # 带时间戳的目录 (实验管理)                                               │
+│   export CHECKPOINT_DIR=checkpoints/distilled_$(date +%Y%m%d_%H%M%S)       │
+│                                                                              │
+│   # 绝对路径 (特定位置)                                                     │
+│   export CHECKPOINT_DIR=/data/my_experiments/distilled                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 4. CHECKPOINT_INTERVAL (检查点保存间隔)                                     │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ 默认值:      10                                                             │
+│ 范围:        1-50                                                           │
+│ 推荐值:      5-20                                                           │
+│                                                                              │
+│ 含义:                                                                        │
+│   每多少个epoch保存一次检查点                                               │
+│   = 每10个epoch保存一次 (默认)                                              │
+│                                                                              │
+│ 选择:                                                                        │
+│   存储充足   → CHECKPOINT_INTERVAL=1   (每个都保)                           │
+│   存储一般   → CHECKPOINT_INTERVAL=5-10 (推荐)                              │
+│   存储受限   → CHECKPOINT_INTERVAL=20-50 (只保关键)                         │
+│                                                                              │
+│ 存储消耗 (100 epochs):                                                      │
+│   INTERVAL=1:  100个 × 340MB = 34GB                                        │
+│   INTERVAL=5:  20个  × 340MB = 6.8GB                                       │
+│   INTERVAL=10: 10个  × 340MB = 3.4GB (推荐)                                │
+│   INTERVAL=20: 5个   × 340MB = 1.7GB                                       │
+│                                                                              │
+│ 设置方式:                                                                    │
+│   export CHECKPOINT_INTERVAL=10                                             │
+│   bash training_with_distillation.sh                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 5. RESUME (从检查点恢复)                                                    │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ 默认值:      "" (空 = 从头开始)                                             │
+│ 类型:        检查点文件路径                                                 │
+│                                                                              │
+│ 用途:                                                                        │
+│   从之前保存的检查点继续训练                                                │
+│   不丢失已训练的权重                                                        │
+│                                                                              │
+│ 检查点文件:                                                                  │
+│   best.pt        ← 验证集最佳模型 (建议用这个)                              │
+│   final.pt       ← 最后一个epoch模型                                        │
+│   epoch_010.pt   ← 第10个epoch (可选)                                       │
+│                                                                              │
+│ 设置方式:                                                                    │
+│   # 从最佳模型恢复                                                          │
+│   export RESUME=checkpoints/distilled/best.pt                               │
+│   export EPOCHS=200  # 继续训练到200                                        │
+│   bash training_with_distillation.sh                                        │
+│                                                                              │
+│   # 从特定epoch恢复                                                         │
+│   export RESUME=checkpoints/distilled/epoch_050.pt                          │
+│   export EPOCHS=150                                                         │
+│   bash training_with_distillation.sh                                        │
+│                                                                              │
+│   # 从头开始 (显式)                                                         │
+│   export RESUME=""                                                          │
+│   bash training_with_distillation.sh                                        │
+│                                                                              │
+│ ⚠️ 恢复时注意:                                                              │
+│   ✓ 可改:  EPOCHS, CHECKPOINT_INTERVAL                                     │
+│   ✗ 不改:  BATCH_SIZE, MODEL_MODE, 数据集                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+🎯 常见场景配置
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 场景1: 快速测试 (5分钟)                                                     │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ export BATCH_SIZE=2                                                         │
+│ export EPOCHS=2                                                             │
+│ export CHECKPOINT_INTERVAL=1                                                │
+│ bash training_with_distillation.sh                                          │
+│                                                                              │
+│ 用途: 快速验证代码、环境是否正确                                            │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 场景2: 标准训练 (推荐, 5-8小时)                                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ export BATCH_SIZE=4                                                         │
+│ export EPOCHS=100                                                           │
+│ export CHECKPOINT_INTERVAL=10                                               │
+│ export CHECKPOINT_DIR=checkpoints/distilled_standard                        │
+│ bash training_with_distillation.sh                                          │
+│                                                                              │
+│ 用途: 获得稳定、可用的模型                                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 场景3: 长期训练 (10-16小时)                                                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ export BATCH_SIZE=4                                                         │
+│ export EPOCHS=200                                                           │
+│ export CHECKPOINT_INTERVAL=10                                               │
+│ export CHECKPOINT_DIR=checkpoints/distilled_long                            │
+│ bash training_with_distillation.sh                                          │
+│                                                                              │
+│ 用途: 获得最优、高精度的模型                                                │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 场景4: 大Batch优化 (3-5小时, 适合多GPU)                                     │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ export BATCH_SIZE=8         # 2 GPU × 8 = 有效Batch 16                     │
+│ export EPOCHS=100                                                           │
+│ export CHECKPOINT_INTERVAL=5                                                │
+│ bash training_with_distillation.sh                                          │
+│                                                                              │
+│ 用途: 充分利用多GPU，加速训练                                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 场景5: 恢复中断的训练                                                       │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ export RESUME=checkpoints/distilled/best.pt                                 │
+│ export EPOCHS=150           # 原本是100，现在改为150                        │
+│ export CHECKPOINT_INTERVAL=10                                               │
+│ bash training_with_distillation.sh                                          │
+│                                                                              │
+│ 用途: 从最佳模型继续训练，获得更好的结果                                    │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+✅ 运行前检查清单
+
+□ 确认显存:           nvidia-smi (至少6GB)
+□ 确认数据:           ls ../collected_data/
+□ 确认ONNX模型:       ls ../models/gpt2.onnx
+□ 确认磁盘空间:       df -h (至少10GB)
+□ 确认参数合法:       Batch ≤ 显存/2GB
+□ 确认路径正确:       ls $CHECKPOINT_DIR/
+
+
+🚀 一键运行示例
+
+# 最简单: 使用所有默认值
+bash training_with_distillation.sh
+
+# 标准: 指定关键参数
+BATCH_SIZE=4 EPOCHS=100 CHECKPOINT_INTERVAL=10 bash training_with_distillation.sh
+
+# 推荐: 设置所有参数
+export BATCH_SIZE=4
+export EPOCHS=100
+export CHECKPOINT_DIR=checkpoints/distilled_exp1
+export CHECKPOINT_INTERVAL=10
+export RESUME=""
+bash training_with_distillation.sh
+
+# 恢复: 从中断点继续
+export RESUME=checkpoints/distilled_exp1/best.pt
+export EPOCHS=150
+bash training_with_distillation.sh
+
+
+📊 GPU显存和参数关系
+
+8GB GPU  →  BATCH_SIZE=2-4,   EPOCHS=100,   CHECKPOINT_INTERVAL=10
+16GB GPU →  BATCH_SIZE=4-8,   EPOCHS=200,   CHECKPOINT_INTERVAL=5
+24GB GPU →  BATCH_SIZE=8-12,  EPOCHS=300,   CHECKPOINT_INTERVAL=5
+40GB GPU →  BATCH_SIZE=16+,   EPOCHS=500,   CHECKPOINT_INTERVAL=3
+
+
+📚 详细文档位置
+
+完整参考:  docs/优化MPC文档/14_蒸馏训练参数配置指南.md
+本卡片:    DISTILLATION_PARAMS_CHEATSHEET.txt
+
+
+版本: v1.0
+更新: 2025-11-08
+

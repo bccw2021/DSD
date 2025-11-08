@@ -1,0 +1,510 @@
+正在加载ONNX模型: bodyjim/models/gpt2.onnx
+
+================================================================================
+ONNX模型基本信息
+================================================================================
+IR版本: 7
+生产者: pytorch 2.3.0
+图名称: main_graph
+ONNX版本: 14
+
+================================================================================
+模型输入
+================================================================================
+
+输入 1: tokens
+  类型: INT64
+  形状: ['b', 2607]
+
+================================================================================
+模型输出
+================================================================================
+
+输出 1: logits
+  类型: FLOAT
+  形状: ['b', 2607, 1024]
+
+输出 2: plan
+  类型: FLOAT
+  形状: ['b', 144]
+
+================================================================================
+模型参数（权重和偏置）
+================================================================================
+总参数数量: 116
+
+总参数量: 104,903,217 (104.90M)
+
+前10个权重参数:
+  1. transformer.wt_embedding.weight
+     形状: [1024, 768], 参数量: 786,432
+  2. transformer.wp_embedding.weight
+     形状: [2607, 768], 参数量: 2,002,176
+  3. transformer.h.0.attn.bias
+     形状: [1, 1, 2607, 2607], 参数量: 6,796,449
+  4. transformer.h.0.attn.layer_norm.weight
+     形状: [768], 参数量: 768
+  5. transformer.h.0.attn.layer_norm.bias
+     形状: [768], 参数量: 768
+  6. transformer.h.0.mlp.layer_norm.weight
+     形状: [768], 参数量: 768
+  7. transformer.h.0.mlp.layer_norm.bias
+     形状: [768], 参数量: 768
+  8. transformer.h.1.attn.layer_norm.weight
+     形状: [768], 参数量: 768
+  9. transformer.h.1.attn.layer_norm.bias
+     形状: [768], 参数量: 768
+  10. transformer.h.1.mlp.layer_norm.weight
+     形状: [768], 参数量: 768
+
+================================================================================
+网络操作节点
+================================================================================
+总节点数: 1352
+
+操作类型分布:
+  Constant: 379
+  Unsqueeze: 145
+  Mul: 123
+  Add: 109
+  MatMul: 73
+  ReduceMean: 54
+  Gather: 52
+  Concat: 48
+  Reshape: 48
+  Transpose: 48
+  Div: 39
+  Shape: 37
+  Cast: 37
+  Sub: 27
+  Pow: 27
+  Sqrt: 27
+  Tanh: 14
+  Split: 12
+  Not: 12
+  Where: 12
+  Softmax: 12
+  Identity: 11
+  Gemm: 5
+  Range: 1
+
+================================================================================
+关键层结构分析
+================================================================================
+
+🔍 查找Embedding层:
+  节点: /Gather
+  类型: Gather
+  输入: ['/Shape_output_0', '/Constant_output_0']
+  输出: ['/Gather_output_0']
+
+  节点: /wt_embedding/Gather
+  类型: Gather
+  输入: ['transformer.wt_embedding.weight', 'tokens']
+  输出: ['/wt_embedding/Gather_output_0']
+
+
+🔍 MatMul操作 (前5个):
+  节点: /h/h.0/attn/c_attn/MatMul
+  输入: ['/h/h.0/attn/layer_norm/Add_1_output_0', 'onnx::MatMul_1578']
+  输出: ['/h/h.0/attn/c_attn/MatMul_output_0']
+
+  节点: /h/h.0/attn/MatMul
+  输入: ['/h/h.0/attn/Transpose_output_0', '/h/h.0/attn/Transpose_2_output_0']
+  输出: ['/h/h.0/attn/MatMul_output_0']
+
+  节点: /h/h.0/attn/MatMul_1
+  输入: ['/h/h.0/attn/Softmax_output_0', '/h/h.0/attn/Transpose_1_output_0']
+  输出: ['/h/h.0/attn/MatMul_1_output_0']
+
+  节点: /h/h.0/attn/c_proj/MatMul
+  输入: ['/h/h.0/attn/Reshape_3_output_0', 'onnx::MatMul_1582']
+  输出: ['/h/h.0/attn/c_proj/MatMul_output_0']
+
+  节点: /h/h.0/mlp/c_fc/MatMul
+  输入: ['/h/h.0/mlp/layer_norm/Add_1_output_0', 'onnx::MatMul_1583']
+  输出: ['/h/h.0/mlp/c_fc/MatMul_output_0']
+
+
+🔍 LayerNorm操作 (前3个):
+
+🔍 输出层 (最后10个节点):
+  节点: /plan_head/mlps.1/act/Mul_3
+  类型: Mul
+  输入: ['/plan_head/mlps.1/act/Constant_1_output_0', '/plan_head/mlps.1/act/Add_output_0']
+  输出: ['/plan_head/mlps.1/act/Mul_3_output_0']
+
+  节点: /plan_head/mlps.1/act/Tanh
+  类型: Tanh
+  输入: ['/plan_head/mlps.1/act/Mul_3_output_0']
+  输出: ['/plan_head/mlps.1/act/Tanh_output_0']
+
+  节点: /plan_head/mlps.1/act/Constant_2
+  类型: Constant
+  输入: []
+  输出: ['/plan_head/mlps.1/act/Constant_2_output_0']
+
+  节点: /plan_head/mlps.1/act/Add_1
+  类型: Add
+  输入: ['/plan_head/mlps.1/act/Constant_2_output_0', '/plan_head/mlps.1/act/Tanh_output_0']
+  输出: ['/plan_head/mlps.1/act/Add_1_output_0']
+
+  节点: /plan_head/mlps.1/act/Mul_4
+  类型: Mul
+  输入: ['/plan_head/mlps.1/c_fc/Gemm_output_0', '/plan_head/mlps.1/act/Add_1_output_0']
+  输出: ['/plan_head/mlps.1/act/Mul_4_output_0']
+
+  节点: /plan_head/mlps.1/act/Constant_3
+  类型: Constant
+  输入: []
+  输出: ['/plan_head/mlps.1/act/Constant_3_output_0']
+
+  节点: /plan_head/mlps.1/act/Mul_5
+  类型: Mul
+  输入: ['/plan_head/mlps.1/act/Constant_3_output_0', '/plan_head/mlps.1/act/Mul_4_output_0']
+  输出: ['/plan_head/mlps.1/act/Mul_5_output_0']
+
+  节点: /plan_head/mlps.1/c_proj/Gemm
+  类型: Gemm
+  输入: ['/plan_head/mlps.1/act/Mul_5_output_0', 'plan_head.mlps.1.c_proj.weight', 'plan_head.mlps.1.c_proj.bias']
+  输出: ['/plan_head/mlps.1/c_proj/Gemm_output_0']
+
+  节点: /plan_head/Add_1
+  类型: Add
+  输入: ['/plan_head/mlps.1/c_proj/Gemm_output_0', '/plan_head/Add_output_0']
+  输出: ['/plan_head/Add_1_output_0']
+
+  节点: /plan_head/head/Gemm
+  类型: Gemm
+  输入: ['/plan_head/Add_1_output_0', 'plan_head.head.weight', 'plan_head.head.bias']
+  输出: ['plan']
+
+
+================================================================================
+完整节点列表（前50个）
+================================================================================
+
+节点 1: Identity_379
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.11.attn.bias']
+
+节点 2: Identity_380
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.10.attn.bias']
+
+节点 3: Identity_381
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.9.attn.bias']
+
+节点 4: Identity_382
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.8.attn.bias']
+
+节点 5: Identity_383
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.7.attn.bias']
+
+节点 6: Identity_384
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.6.attn.bias']
+
+节点 7: Identity_385
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.5.attn.bias']
+
+节点 8: Identity_386
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.4.attn.bias']
+
+节点 9: Identity_387
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.3.attn.bias']
+
+节点 10: Identity_388
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.2.attn.bias']
+
+节点 11: Identity_389
+  操作: Identity
+  输入: ['transformer.h.0.attn.bias']
+  输出: ['transformer.h.1.attn.bias']
+
+节点 12: /Shape
+  操作: Shape
+  输入: ['tokens']
+  输出: ['/Shape_output_0']
+
+节点 13: /Constant
+  操作: Constant
+  输入: []
+  输出: ['/Constant_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\001\000\000\000\000\000\000\000"
+
+
+节点 14: /Gather
+  操作: Gather
+  输入: ['/Shape_output_0', '/Constant_output_0']
+  输出: ['/Gather_output_0']
+  属性:
+    axis: 0
+
+节点 15: /Cast
+  操作: Cast
+  输入: ['/Gather_output_0']
+  输出: ['/Cast_output_0']
+  属性:
+    to: 7
+
+节点 16: /Constant_1
+  操作: Constant
+  输入: []
+  输出: ['/Constant_1_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\000\000\000\000\000\000\000\000"
+
+
+节点 17: /Constant_2
+  操作: Constant
+  输入: []
+  输出: ['/Constant_2_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\001\000\000\000\000\000\000\000"
+
+
+节点 18: /Range
+  操作: Range
+  输入: ['/Constant_1_output_0', '/Cast_output_0', '/Constant_2_output_0']
+  输出: ['/Range_output_0']
+
+节点 19: /wt_embedding/Constant
+  操作: Constant
+  输入: []
+  输出: ['/wt_embedding/Constant_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\377\377\377\377\377\377\377\377"
+
+
+节点 20: /wt_embedding/Gather
+  操作: Gather
+  输入: ['transformer.wt_embedding.weight', 'tokens']
+  输出: ['/wt_embedding/Gather_output_0']
+
+节点 21: /wp_embedding/Gather
+  操作: Gather
+  输入: ['transformer.wp_embedding.weight', '/Range_output_0']
+  输出: ['/wp_embedding/Gather_output_0']
+
+节点 22: /Constant_3
+  操作: Constant
+  输入: []
+  输出: ['/Constant_3_output_0']
+  属性:
+    value: dims: 1
+data_type: 7
+raw_data: "\000\000\000\000\000\000\000\000"
+
+
+节点 23: /Unsqueeze
+  操作: Unsqueeze
+  输入: ['/wp_embedding/Gather_output_0', '/Constant_3_output_0']
+  输出: ['/Unsqueeze_output_0']
+
+节点 24: /Add
+  操作: Add
+  输入: ['/wt_embedding/Gather_output_0', '/Unsqueeze_output_0']
+  输出: ['/Add_output_0']
+
+节点 25: /h/h.0/attn/Shape
+  操作: Shape
+  输入: ['/Add_output_0']
+  输出: ['/h/h.0/attn/Shape_output_0']
+
+节点 26: /h/h.0/attn/Constant
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/Constant_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\000\000\000\000\000\000\000\000"
+
+
+节点 27: /h/h.0/attn/Gather
+  操作: Gather
+  输入: ['/h/h.0/attn/Shape_output_0', '/h/h.0/attn/Constant_output_0']
+  输出: ['/h/h.0/attn/Gather_output_0']
+  属性:
+    axis: 0
+
+节点 28: /h/h.0/attn/Shape_1
+  操作: Shape
+  输入: ['/Add_output_0']
+  输出: ['/h/h.0/attn/Shape_1_output_0']
+
+节点 29: /h/h.0/attn/Constant_1
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/Constant_1_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\001\000\000\000\000\000\000\000"
+
+
+节点 30: /h/h.0/attn/Gather_1
+  操作: Gather
+  输入: ['/h/h.0/attn/Shape_1_output_0', '/h/h.0/attn/Constant_1_output_0']
+  输出: ['/h/h.0/attn/Gather_1_output_0']
+  属性:
+    axis: 0
+
+节点 31: /h/h.0/attn/Shape_2
+  操作: Shape
+  输入: ['/Add_output_0']
+  输出: ['/h/h.0/attn/Shape_2_output_0']
+
+节点 32: /h/h.0/attn/Constant_2
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/Constant_2_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\002\000\000\000\000\000\000\000"
+
+
+节点 33: /h/h.0/attn/Gather_2
+  操作: Gather
+  输入: ['/h/h.0/attn/Shape_2_output_0', '/h/h.0/attn/Constant_2_output_0']
+  输出: ['/h/h.0/attn/Gather_2_output_0']
+  属性:
+    axis: 0
+
+节点 34: /h/h.0/attn/layer_norm/ReduceMean
+  操作: ReduceMean
+  输入: ['/Add_output_0']
+  输出: ['/h/h.0/attn/layer_norm/ReduceMean_output_0']
+  属性:
+    axes: [-1]
+
+节点 35: /h/h.0/attn/layer_norm/Sub
+  操作: Sub
+  输入: ['/Add_output_0', '/h/h.0/attn/layer_norm/ReduceMean_output_0']
+  输出: ['/h/h.0/attn/layer_norm/Sub_output_0']
+
+节点 36: /h/h.0/attn/layer_norm/Constant
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/layer_norm/Constant_output_0']
+  属性:
+    value: data_type: 1
+raw_data: "\000\000\000@"
+
+
+节点 37: /h/h.0/attn/layer_norm/Pow
+  操作: Pow
+  输入: ['/h/h.0/attn/layer_norm/Sub_output_0', '/h/h.0/attn/layer_norm/Constant_output_0']
+  输出: ['/h/h.0/attn/layer_norm/Pow_output_0']
+
+节点 38: /h/h.0/attn/layer_norm/ReduceMean_1
+  操作: ReduceMean
+  输入: ['/h/h.0/attn/layer_norm/Pow_output_0']
+  输出: ['/h/h.0/attn/layer_norm/ReduceMean_1_output_0']
+  属性:
+    axes: [-1]
+
+节点 39: /h/h.0/attn/layer_norm/Constant_1
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/layer_norm/Constant_1_output_0']
+  属性:
+    value: data_type: 1
+raw_data: "\254\305\'7"
+
+
+节点 40: /h/h.0/attn/layer_norm/Add
+  操作: Add
+  输入: ['/h/h.0/attn/layer_norm/ReduceMean_1_output_0', '/h/h.0/attn/layer_norm/Constant_1_output_0']
+  输出: ['/h/h.0/attn/layer_norm/Add_output_0']
+
+节点 41: /h/h.0/attn/layer_norm/Sqrt
+  操作: Sqrt
+  输入: ['/h/h.0/attn/layer_norm/Add_output_0']
+  输出: ['/h/h.0/attn/layer_norm/Sqrt_output_0']
+
+节点 42: /h/h.0/attn/layer_norm/Div
+  操作: Div
+  输入: ['/h/h.0/attn/layer_norm/Sub_output_0', '/h/h.0/attn/layer_norm/Sqrt_output_0']
+  输出: ['/h/h.0/attn/layer_norm/Div_output_0']
+
+节点 43: /h/h.0/attn/layer_norm/Mul
+  操作: Mul
+  输入: ['/h/h.0/attn/layer_norm/Div_output_0', 'transformer.h.0.attn.layer_norm.weight']
+  输出: ['/h/h.0/attn/layer_norm/Mul_output_0']
+
+节点 44: /h/h.0/attn/layer_norm/Add_1
+  操作: Add
+  输入: ['/h/h.0/attn/layer_norm/Mul_output_0', 'transformer.h.0.attn.layer_norm.bias']
+  输出: ['/h/h.0/attn/layer_norm/Add_1_output_0']
+
+节点 45: /h/h.0/attn/c_attn/MatMul
+  操作: MatMul
+  输入: ['/h/h.0/attn/layer_norm/Add_1_output_0', 'onnx::MatMul_1578']
+  输出: ['/h/h.0/attn/c_attn/MatMul_output_0']
+
+节点 46: /h/h.0/attn/Constant_3
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/Constant_3_output_0']
+  属性:
+    value: dims: 3
+data_type: 7
+raw_data: "\000\003\000\000\000\000\000\000\000\003\000\000\000\000\000\000\000\003\000\000\000\000\000\000"
+
+
+节点 47: /h/h.0/attn/Split
+  操作: Split
+  输入: ['/h/h.0/attn/c_attn/MatMul_output_0', '/h/h.0/attn/Constant_3_output_0']
+  输出: ['/h/h.0/attn/Split_output_0', '/h/h.0/attn/Split_output_1', '/h/h.0/attn/Split_output_2']
+  属性:
+    axis: 2
+
+节点 48: /h/h.0/attn/Constant_4
+  操作: Constant
+  输入: []
+  输出: ['/h/h.0/attn/Constant_4_output_0']
+  属性:
+    value: data_type: 7
+raw_data: "\014\000\000\000\000\000\000\000"
+
+
+节点 49: /h/h.0/attn/Div
+  操作: Div
+  输入: ['/h/h.0/attn/Gather_2_output_0', '/h/h.0/attn/Constant_4_output_0']
+  输出: ['/h/h.0/attn/Div_output_0']
+
+节点 50: /h/h.0/attn/Cast
+  操作: Cast
+  输入: ['/h/h.0/attn/Div_output_0']
+  输出: ['/h/h.0/attn/Cast_output_0']
+  属性:
+    to: 7
+
+================================================================================
+分析完成！
+================================================================================
+总参数量: 104,903,217 (104.90M)
+总节点数: 1352
+操作类型数: 24

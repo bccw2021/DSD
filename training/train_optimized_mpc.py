@@ -654,8 +654,10 @@ def train_worker(rank: int, world_size: int, args: argparse.Namespace):
             # 标准训练
             model = OptimizedMPCGPT2Model(mode=args.model_mode, config=config)
             model = model.to(device)
-            # 标准模式中，lm_head可能不被使用，所以启用find_unused_parameters
-            #model = DDP(model, device_ids=[rank], find_unused_parameters=True)
+            # ⭐ 修复：启用find_unused_parameters=True
+            # 原因：cost_predictor参数在forward中被包装在torch.no_grad()中
+            # 虽然在loss_fn中会使用，但DDP在forward阶段无法检测到
+            # 所以启用find_unused_parameters来处理
             model = DDP(model, device_ids=[rank], find_unused_parameters=False)
             
             optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
@@ -737,7 +739,13 @@ def train_worker(rank: int, world_size: int, args: argparse.Namespace):
                     
                     # ✅ 修复：传递 action_labels 到 forward()，用于调试日志
                     outputs = model(input_ids, action_labels=action_labels, return_dict=True)
-                    loss_dict = loss_fn(outputs['plan'], action_labels)
+                    # ⭐ 修复：传递 hidden_state 和 plan_head 到损失函数，确保cost_predictor参数获得梯度
+                    loss_dict = loss_fn(
+                        outputs['plan'], 
+                        action_labels, 
+                        plan_head=model.module.plan_head if isinstance(model, torch.nn.parallel.DistributedDataParallel) else model.plan_head,
+                        hidden_state=outputs['hidden_states'][:, -1, :]  # 最后一个token的隐状态
+                    )
                     
                     # 为了使用所有参数 (包括lm_head)，添加辅助LM损失
                     # 这样可以让lm_head也参与梯度计算

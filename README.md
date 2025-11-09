@@ -7,6 +7,10 @@
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-orange.svg)](https://pytorch.org/)
 
+An open-source initiative tackling the core challenges of end-to-end models in autonomous driving and robotics control. DSD (Deep Self Drive) draws inspiration from comma.ai's groundbreaking bodyjim model while pushing the boundaries of what's possible.
+
+一个致力于攻克自动驾驶与机器人控制领域端到端模型核心挑战的开源项目。该项目不仅汲取了comma.ai突破性的bodyjim模型灵感，更在探索技术可能性的道路上不断突破边界。
+
 ---
 
 ## 📖 术语表 (Glossary)

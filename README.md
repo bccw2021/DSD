@@ -229,7 +229,7 @@ DSD/
 
 1. **Fork & Clone**
    ```bash
-   git clone https://github.com/your-username/DSD.git
+   git clone https://github.com/bccw2021/DSD.git
    cd DSD
    ```
 

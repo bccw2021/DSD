@@ -37,12 +37,40 @@ An open-source initiative tackling the core challenges of end-to-end models in a
 > **让端到端（End-to-End）模型真正学会"思考未来"，实现具备MPC（模型预测控制 / Model Predictive Control）能力的自主决策系统**  
 > Enable end-to-end models to truly "think about the future" and achieve autonomous decision-making systems with MPC capabilities
 
+### 📚 关于 Comma.ai Bodyjim (About Comma.ai Bodyjim)
+
+Comma.ai成功实现了一个**~90M参数的vanilla GPT模型**，通过以下方式实现了端到端控制：
+
+- **数据收集**: 使用bodyjim在办公室内驾驶，收集了约3小时的(image, action)对
+- **模型训练**: 自回归预测下一个VQGAN tokenized视频帧、轮速和动作
+- **Plan Head**: 添加MLP head预测未来动作计划（受Aloha架构启发）
+- **学习成果**: 模型学会了墙壁、物体的存在，基本动力学，以及细微行为（如停止时的前倾）
+
+**三种使用模式**:
+- **Simulator Mode**: 预测下一个观测 `(o_{t-k}, a_{t-k}), ..., (o_t, a_t) → o_{t+1}`
+- **Policy Mode**: 输出当前动作 `(o_{t-k}, a_{t-k}), ..., (o_t, ) → a_t`
+- **Rollout Mode**: 想象完整序列 `(o_{t-k}, a_{t-k}), ..., (o_t, a_t) → (o_{t+1}, a_{t+1})`
+
+**详细对比**: 查看 [29_Comma.ai实现与DSD对比.md](training/docs/优化MPC文档/29_Comma.ai实现与DSD对比.md)
+
 ### 为什么需要DSD？(Why DSD?)
 
-传统的GPT端到端模型往往只是"模仿学习"（Imitation Learning），它们：
-- ❌ 只能学习简单的动作模式 (Only learn simple action patterns)
-- ❌ 缺乏对未来的预测能力 (Lack predictive capabilities for the future)
-- ❌ 无法处理复杂的时序决策 (Cannot handle complex temporal decision-making)
+虽然Comma.ai的bodyjim已经成功实现了端到端控制，但DSD的目标是**进一步探索和突破**：
+
+**Comma.ai的成功** ✅:
+- 通过自回归学习隐式世界模型
+- 简单有效的MLP Plan Head
+- 大量高质量数据驱动
+
+**DSD的探索方向** 🚀:
+- 显式MPC设计，提供更强的控制能力
+- 物理约束明确，可解释性更强
+- 开源协作，共同解决挑战
+
+**当前挑战** ⚠️:
+- 模型仍然倾向于预测简单动作
+- 动作多样性极低（经常16步都是同一个动作）
+- 预测准确率：0-25%（远低于预期）
 
 **DSD的目标是 (DSD's Goal)**：让GPT-2这样的Transformer模型，通过精心设计的`plan_head`和损失函数 (loss function)，真正具备**MPC（Model Predictive Control / 模型预测控制）**能力，能够：
 - ✅ 预测未来16步的动作序列 (Predict 16-step future action sequences)
@@ -85,6 +113,9 @@ DSD/
 ---
 
 ## 🚧 当前状态：我们遇到了挑战 (Current Status: Challenges)
+
+> **注**: Comma.ai使用简单的MLP Plan Head就成功了，但我们尝试了更复杂的MPC设计，目前仍在探索中。  
+> **Note**: Comma.ai succeeded with a simple MLP Plan Head, but we're exploring more complex MPC designs and still facing challenges.
 
 ### 三种尝试，三种挑战 (Three Attempts, Three Challenges)
 
@@ -262,9 +293,16 @@ DSD/
 
 详细的技术文档位于 `training/docs/优化MPC文档/` (Detailed technical documentation is located at):
 
+### 核心文档 (Core Documents)
 - **[08_MPC算法设计.md](training/docs/优化MPC文档/08_MPC算法设计.md)** - MPC算法完整设计文档 (Complete MPC algorithm design document)
 - **[24_方案3增强隐式MPC迁移总结.md](training/docs/优化MPC文档/24_方案3增强隐式MPC迁移总结.md)** - 方案3技术细节 (Approach 3 technical details)
+- **[29_Comma.ai实现与DSD对比.md](training/docs/优化MPC文档/29_Comma.ai实现与DSD对比.md)** - Comma.ai实现分析与对比 ⭐ NEW
+- **[26_训练日志问题分析.md](training/docs/优化MPC文档/26_训练日志问题分析.md)** - 当前问题详细分析
 - **[00_目录索引.md](training/docs/优化MPC文档/00_目录索引.md)** - 完整文档索引 (Complete documentation index)
+
+### 快速参考 (Quick References)
+- **[27_快速参考卡片索引.md](training/docs/优化MPC文档/27_快速参考卡片索引.md)** - 快速参考导航 (Quick reference navigation)
+- **快速参考/** - 所有快速参考卡片目录 (All quick reference cards)
 
 ---
 
@@ -346,7 +384,9 @@ J = Σ_{k=0}^{H-1} ℓ(x_{t+k}, u_{t+k}) + ℓ_f(x_{t+H})
 
 ## 🙏 致谢 (Acknowledgments)
 
-- **Comma.ai** - 提供了`bodyjim`环境和`gpt2.onnx`模型 (Provided `bodyjim` environment and `gpt2.onnx` model)
+- **Comma.ai** - 提供了`bodyjim`环境、`gpt2.onnx`模型和[实现思路](https://huggingface.co/commaai/commabody-gpt2/tree/main) (Provided `bodyjim` environment, `gpt2.onnx` model, and implementation insights)
+  - 他们的成功证明了GPT模型在机器人控制中的潜力
+  - DSD项目基于他们的工作，尝试进一步探索MPC能力
 - **所有贡献者 (All Contributors)** - 感谢每一位参与开源协作的朋友 (Thanks to everyone who participates in open-source collaboration)
 
 ---

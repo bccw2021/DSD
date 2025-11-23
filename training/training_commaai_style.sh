@@ -27,9 +27,22 @@ N_POSITIONS=2607       # 序列长度（ONNX模型: 2607，固定）
 PLAN_DIM=144           # Plan输出维度（16步×9类: 144，固定）
 DROPOUT=0.1            # Dropout比例（ONNX模型: 0.1）
 
+# ACT 计划头配置
+PLAN_HEAD_TYPE="onnx"        # 计划头类型：onnx / act
+ACT_HORIZON=16               # ACT预测步数
+ACT_ACTION_DIM=9             # 动作维度
+ACT_LATENT_DIM=32            # 潜变量维度
+ACT_DECODER_LAYERS=2         # 解码层数
+ACT_DECODER_HEADS=8          # 解码头数
+ACT_DROPOUT=0.1              # 解码器dropout
+
+# ACT 损失项权重
+KL_WEIGHT=0.05               # KL散度权重 0.1
+PAD_WEIGHT=0.1               # padding判别权重
+
 # Loss权重
 LM_WEIGHT=0.1          # 语言建模loss权重（0表示不训练LM）
-PLAN_WEIGHT=1.0        # 动作预测loss权重
+PLAN_WEIGHT=1.5        # 动作预测loss权重 1.0
 
 # ✨ 改进优化参数（用于解决低准确率问题）
 USE_FOCAL_LOSS=true         # 是否使用Focal Loss (true/false)
@@ -254,8 +267,17 @@ python3 $TRAINING_SCRIPT \
     --n-positions $N_POSITIONS \
     --plan-dim $PLAN_DIM \
     --dropout $DROPOUT \
+    --plan-head-type "$PLAN_HEAD_TYPE" \
+    --act-horizon $ACT_HORIZON \
+    --act-action-dim $ACT_ACTION_DIM \
+    --act-latent-dim $ACT_LATENT_DIM \
+    --act-decoder-layers $ACT_DECODER_LAYERS \
+    --act-decoder-heads $ACT_DECODER_HEADS \
+    --act-dropout $ACT_DROPOUT \
     --lm-weight $LM_WEIGHT \
     --plan-weight $PLAN_WEIGHT \
+    --kl-weight $KL_WEIGHT \
+    --pad-weight $PAD_WEIGHT \
     --checkpoint-dir "$CHECKPOINT_DIR" \
     --gamma $GAMMA \
     --label-smoothing $LABEL_SMOOTHING \

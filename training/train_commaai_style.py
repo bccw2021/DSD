@@ -27,6 +27,7 @@ from torch.utils.tensorboard import SummaryWriter
 import socket
 import numpy as np
 from sklearn.utils.class_weight import compute_class_weight
+from typing import Dict, Optional
 
 import sys
 sys.path.append(str(Path(__file__).parent))
@@ -85,45 +86,60 @@ class FocalLoss(nn.Module):
         return focal_loss.mean()
 
 
-def log_prediction_debug(plan, action_labels, global_step, rank=0):
+def log_prediction_debug(plan_logits, action_labels, pad_mask=None, *, horizon=16, global_step=0, rank=0):
     """
     打印预测调试信息
-    
+
     Args:
-        plan: [batch, 144] Plan输出
+        plan_logits: [batch, 144] 或 [batch, horizon, action_dim] 计划头logits
         action_labels: [batch, 16] 动作标签
-        global_step: 全局步数
+        pad_mask: [batch, horizon] bool，True表示有效动作；若为空则使用 action_labels != -100
+        horizon: 规划步数（默认16）
+        global_step: 当前全局步数（用于标注日志）
         rank: GPU rank
     """
     if rank != 0:
         return
     
-    batch_size = plan.size(0)
-    plan_reshaped = plan.view(batch_size, 16, 9)  # [batch, 16, 9]
+    if plan_logits.dim() == 2:
+        batch_size = plan_logits.size(0)
+        plan_reshaped = plan_logits.view(batch_size, horizon, -1)
+    else:
+        plan_reshaped = plan_logits
+        batch_size = plan_reshaped.size(0)
+        horizon = plan_reshaped.size(1)
     
-    # 使用第一个样本进行调试
-    sample_idx = 0
-    predictions = torch.argmax(plan_reshaped[sample_idx], dim=-1)  # [16]
-    labels = action_labels[sample_idx]  # [16]
+    if pad_mask is None:
+        pad_mask = action_labels != -100
+    pad_mask = pad_mask.bool()
+    valid_rows = pad_mask.any(dim=1)
+    sample_idx = torch.where(valid_rows)[0][0].item() if valid_rows.any() else 0
+    predictions = torch.argmax(plan_reshaped[sample_idx], dim=-1)
+    labels = action_labels[sample_idx]
+    valid_steps = pad_mask[sample_idx]
     
     # 动作名称映射
     action_names = ['W+D', 'W', 'W+A', 'D', '-', 'A', 'S+D', 'S', 'S+A']
     
     # 计算准确率
-    correct = (predictions == labels).sum().item()
-    accuracy = (correct / 16) * 100
+    matches = (predictions == labels) & valid_steps
+    total_valid = valid_steps.sum().item()
+    correct = matches.sum().item()
+    accuracy = (correct / max(1, total_valid)) * 100
+    valid_indices = torch.nonzero(valid_steps).squeeze(-1)
+    pred_list = []
+    label_list = []
+    for idx in valid_indices:
+        pred_idx = predictions[idx].item()
+        label_idx = labels[idx].item()
+        pred_list.append(action_names[pred_idx] if pred_idx < len(action_names) else f"Act{pred_idx}")
+        label_list.append(action_names[label_idx] if label_idx < len(action_names) else f"Act{label_idx}")
     
     print(f"\n🔍 Step {global_step} 调试信息")
-    print(f"   📊 预测准确率: {correct}/16 ({accuracy:.1f}%)")
-    print(f"\n   预测 vs 标签对比:")
-    print(f"   时间步  预测    标签    正确?")
-    
-    for t in range(16):
-        pred_name = action_names[predictions[t].item()] if predictions[t].item() < 9 else f"Act{predictions[t].item()}"
-        label_name = action_names[labels[t].item()] if labels[t].item() < 9 else f"Act{labels[t].item()}"
-        match = "✓" if predictions[t] == labels[t] else "✗"
-        print(f"      {t:2d}     {pred_name:4s}    {label_name:4s}    {match}")
-    print()
+    print(f"   📊 有效步数: {total_valid} / {horizon}")
+    print(f"   📊 预测准确率: {correct}/{total_valid} ({accuracy:.1f}%)")
+    print(f"   预测动作: [{', '.join(pred_list)}]")
+    print(f"   真实标签: [{', '.join(label_list)}]\n")
 
 
 def compute_class_weights(dataset, num_classes=9):
@@ -416,85 +432,118 @@ def load_pretrained_gpt2(model, pretrained_path, rank=0):
         print(f"   - LM Head和Plan Head将从头训练")
 
 
-def compute_loss(logits, plan, lm_labels, action_labels, lm_weight=0.5, plan_weight=1.0, 
-                 class_weights=None, use_focal_loss=False, gamma=2.0, label_smoothing=0.0, device='cuda'):
-    """
-    计算综合loss（改进版，支持加权CE和Focal Loss）
-    
-    Args:
-        logits: [batch, seq_len, vocab_size] GPT-2输出
-        plan: [batch, 144] Plan输出
-        lm_labels: [batch, seq_len] next-token标签 (可选)
-        action_labels: [batch, 16] 动作标签 (0-8)
-        lm_weight: 语言建模loss权重 (默认0.5)
-        plan_weight: 动作预测loss权重 (默认1.0)
-        class_weights: [9] 类别权重 (可选，用于加权CE或Focal Loss)
-        use_focal_loss: 是否使用Focal Loss (默认False，使用加权CE)
-        gamma: Focal Loss的gamma参数 (默认2.0)
-        label_smoothing: 标签平滑度 (默认0.0)
-        device: 设备
-    
-    Returns:
-        total_loss, loss_dict
-    """
-    batch_size = plan.size(0)
-    
-    # 1. 语言建模loss (可选)
+def compute_loss(
+    model_outputs: Dict[str, torch.Tensor],
+    action_labels: torch.Tensor,
+    *,
+    plan_head_type: str = "act",
+    lm_labels: Optional[torch.Tensor] = None,
+    lm_weight: float = 0.1,
+    plan_weight: float = 1.5,
+    kl_weight: float = 0.05,
+    pad_weight: float = 0.1,
+    class_weights: Optional[torch.Tensor] = None,
+    use_focal_loss: bool = False,
+    gamma: float = 2.0,
+    label_smoothing: float = 0.0,
+    device: str = 'cuda'
+):
+    """计算综合loss（兼容ONNX/ACT计划头）。"""
+
+    logits = model_outputs['logits']  # GPT-2 语言模型输出，用于计算LM loss
+
+    # 1. 语言建模loss (可选，作为自回归损失)
     if lm_labels is not None and lm_weight > 0:
-        shift_logits = logits[:, :-1, :].contiguous()
+        shift_logits = logits[:, :-1, :].contiguous()  # 对齐输入输出（预测下一个token）
         shift_labels = lm_labels[:, 1:].contiguous()
-        
-        lm_loss = F.cross_entropy(
-            shift_logits.view(-1, shift_logits.size(-1)),
+
+        autoregressive_loss = F.cross_entropy(
+            shift_logits.view(-1, shift_logits.size(-1)),  # 展平后计算标准CE
             shift_labels.view(-1),
-            ignore_index=-100,
-            label_smoothing=label_smoothing  # ✅ 添加标签平滑
+            ignore_index=-100,  # 忽略padding token
+            label_smoothing=label_smoothing  # 支持标签平滑
         )
     else:
-        lm_loss = torch.tensor(0.0, device=device)
-    
-    # 2. 动作预测loss (改进版)
-    plan_reshaped = plan.view(batch_size, 16, 9)  # [batch, 16, 9]
-    
-    if use_focal_loss and class_weights is not None:
-        # ✅ 使用Focal Loss处理类别不平衡
-        focal_loss_fn = FocalLoss(
-            alpha=class_weights.to(device),
-            gamma=gamma,
-            ignore_index=-100,
-            label_smoothing=label_smoothing
-        )
-        action_loss = focal_loss_fn(
-            plan_reshaped.view(-1, 9),      # [batch*16, 9]
-            action_labels.view(-1)          # [batch*16]
-        )
-    elif class_weights is not None:
-        # ✅ 使用加权CrossEntropy
-        action_loss = F.cross_entropy(
-            plan_reshaped.view(-1, 9),
-            action_labels.view(-1),
-            weight=class_weights.to(device),  # 添加权重
-            ignore_index=-100,
-            label_smoothing=label_smoothing  # ✅ 添加标签平滑
-        )
-    else:
-        # 标准CrossEntropy
-        action_loss = F.cross_entropy(
-            plan_reshaped.view(-1, 9),
-            action_labels.view(-1),
-            ignore_index=-100,
-            label_smoothing=label_smoothing
-        )
-    
-    # 3. 综合loss
-    total_loss = lm_weight * lm_loss + plan_weight * action_loss
-    
+        autoregressive_loss = torch.tensor(0.0, device=device)  # 未启用LM loss时置零
+
+    plan_bc_loss = torch.tensor(0.0, device=device)  # 初始化行为克隆损失
+    pad_loss = torch.tensor(0.0, device=device)  # 初始化padding判别损失
+    kl_loss = torch.tensor(0.0, device=device)  # 初始化KL损失
+
+    if plan_head_type == "act":  # ACT模式：使用连续动作概率 + 潜变量
+        plan_actions = model_outputs['plan_actions']  # [B, H, A] 预测动作logits
+        pad_logits = model_outputs['plan_pad_logits']  # [B, H] padding预测logits
+        mu = model_outputs['plan_mu']  # 潜变量均值
+        logvar = model_outputs['plan_logvar']  # 潜变量log方差
+
+        valid_mask = action_labels != -100  # True表示该步存在真实动作
+        safe_labels = torch.clamp(action_labels, min=0)  # 将被mask的值截断为0，保证one_hot合法
+        target_one_hot = F.one_hot(safe_labels, num_classes=plan_actions.size(-1)).float()  # 将动作标签转换为one-hot
+        target_one_hot = target_one_hot.to(plan_actions.device)
+
+        pred_probs = torch.softmax(plan_actions, dim=-1)  # 将logits转为概率
+        l1 = F.l1_loss(pred_probs, target_one_hot, reduction='none')  # 逐元素L1，作为行为克隆监督
+        valid_mask_float = valid_mask.unsqueeze(-1).float()  # [B, H, 1] 有效位置mask
+        valid_elements = valid_mask_float.sum().clamp(min=1.0)  # 统计有效元素个数防止除零
+        plan_bc_loss = (l1 * valid_mask_float).sum() / valid_elements  # 仅对有效步骤求平均
+
+        pad_targets = valid_mask.float()  # padding目标：有效步为1、填充步为0
+        pad_loss = F.binary_cross_entropy_with_logits(pad_logits, pad_targets)  # BCE监督padding预测
+
+        kl_loss = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(), dim=-1).mean()  # VAE标准KL项
+
+    else:  # ONNX模式：分类CE或Focal Loss
+        plan = model_outputs['plan']  # [B, 144]
+        batch_size = plan.size(0)
+        plan_reshaped = plan.view(batch_size, 16, 9)  # 还原为[B, H, A]
+
+        if use_focal_loss and class_weights is not None:
+            focal_loss_fn = FocalLoss(
+                alpha=class_weights.to(device),  # 类别权重
+                gamma=gamma,  # Focal gamma参数
+                ignore_index=-100,
+                label_smoothing=label_smoothing
+            )
+            plan_bc_loss = focal_loss_fn(
+                plan_reshaped.view(-1, 9),  # 展平后计算
+                action_labels.view(-1)
+            )
+        else:
+            ce_kwargs = {
+                'ignore_index': -100,
+                'label_smoothing': label_smoothing
+            }
+            if class_weights is not None:
+                ce_kwargs['weight'] = class_weights.to(device)  # 可选类别权重
+
+            plan_bc_loss = F.cross_entropy(
+                plan_reshaped.view(-1, 9),
+                action_labels.view(-1),
+                **ce_kwargs
+            )
+
+    total_loss = (
+        lm_weight * autoregressive_loss
+        + plan_weight * plan_bc_loss
+        + pad_weight * pad_loss
+        + kl_weight * kl_loss
+    )  # 各项加权求和
+
     loss_dict = {
-        'total': total_loss.item(),
-        'lm': lm_loss.item(),
-        'action': action_loss.item()
+        'total': total_loss.item(),  # 总损失
+        'lm': autoregressive_loss.item(),  # 兼容旧字段
+        'autoregressive': autoregressive_loss.item(),  # 自回归损失
+        'plan': plan_bc_loss.item(),  # 兼容旧字段
+        'plan_bc': plan_bc_loss.item(),  # 行为克隆损失
     }
-    
+    if plan_head_type == "act":
+        loss_dict.update({
+            'pad': pad_loss.item(),  # padding损失
+            'kl': kl_loss.item(),  # KL损失
+        })
+    else:
+        loss_dict['action'] = plan_bc_loss.item()  # ONNX模式沿用“action”命名
+
     return total_loss, loss_dict
 
 
@@ -503,23 +552,6 @@ def train_worker(rank, world_size, args):
     try:
         setup_distributed(rank, world_size)
         device = torch.device(f'cuda:{rank}')
-        
-        if rank == 0:
-            print(f"\n{'='*80}")
-            print(f"🚀 启动分布式训练，使用 {world_size} 张GPU")
-            if args.use_focal_loss or args.label_smoothing > 0 or args.balanced_sampling:
-                print(f"✨ 已启用改进优化（对标低准确率问题）")
-            print(f"{'='*80}\n")
-            
-            # 🔧 详细的优化配置日志
-            print(f"\n🔧 优化配置详情:")
-            print(f"   ├─ Focal Loss: {'✅ 启用' if args.use_focal_loss else '❌ 未启用'}")
-            if args.use_focal_loss:
-                print(f"   │  └─ Gamma: {args.gamma}")
-            print(f"   ├─ 标签平滑: {'✅ 启用 (α={args.label_smoothing})' if args.label_smoothing > 0 else '❌ 未启用'}")
-            print(f"   ├─ 平衡采样: {'✅ 启用' if args.balanced_sampling else '❌ 未启用'}")
-            print(f"   ├─ 加权CE Loss: ✅ 启用（类别权重已计算）")
-            print(f"   └─ LM权重: {args.lm_weight}, Plan权重: {args.plan_weight}\n")
         
         # 创建数据集
         train_dataset = RoamTrajectoryDataset(
@@ -538,6 +570,25 @@ def train_worker(rank, world_size, args):
         class_weights = compute_class_weights(train_dataset, num_classes=9)
         class_weights = class_weights.to(device)
         
+        if rank == 0:
+            print(f"\n{'='*80}")
+            print(f"🚀 启动分布式训练，使用 {world_size} 张GPU")
+            if args.use_focal_loss or args.label_smoothing > 0 or args.balanced_sampling:
+                print(f"✨ 已启用改进优化（对标低准确率问题）")
+            print(f"{'='*80}\n")
+            
+            # 🔧 详细的优化配置日志
+            print(f"\n🔧 优化配置详情:")
+            print(f"   ├─ Focal Loss: {'✅ 启用' if args.use_focal_loss else '❌ 未启用'}")
+            if args.use_focal_loss:
+                print(f"   │  └─ Gamma: {args.gamma}")
+            print(f"   ├─ 标签平滑: {'✅ 启用 (α={args.label_smoothing})' if args.label_smoothing > 0 else '❌ 未启用'}")
+            print(f"   ├─ 平衡采样: {'✅ 启用' if args.balanced_sampling else '❌ 未启用'}")
+            print(f"   ├─ 加权CE Loss: {'✅ 启用（类别权重已计算）' if class_weights is not None else '❌ 未启用'}")
+            print(f"   └─ LM权重: {args.lm_weight}, Plan权重: {args.plan_weight}")
+            if args.plan_head_type == "act":
+                print(f"   └─ 已启用 ACT Plan Head (KL={args.kl_weight}, Pad={args.pad_weight})")
+
         # 创建数据加载器
         if args.balanced_sampling and world_size == 1:
             # 单GPU时使用加权采样
@@ -568,10 +619,10 @@ def train_worker(rank, world_size, args):
         )
         
         if rank == 0:
-            print(f"📊 训练集: {len(train_dataset)} 样本")
-            print(f"📊 验证集: {len(val_dataset)} 样本")
-            print(f"📊 每GPU Batch: {args.batch_size}")
-            print(f"📊 总有效Batch: {args.batch_size * args.gradient_accumulation * world_size}")
+            print(f"训练集: {len(train_dataset)} 样本")
+            print(f"验证集: {len(val_dataset)} 样本")
+            print(f"每GPU Batch: {args.batch_size}")
+            print(f"总有效Batch: {args.batch_size * args.gradient_accumulation * world_size}")
             print()
         
         # 创建模型
@@ -583,7 +634,14 @@ def train_worker(rank, world_size, args):
             plan_dim=args.plan_dim,
             n_positions=args.n_positions,
             pretrained_gpt2=None,
-            debug_mode=True  # 关闭详细日志
+            debug_mode=True,
+            plan_head_type=args.plan_head_type,
+            act_horizon=args.act_horizon,
+            act_action_dim=args.act_action_dim,
+            act_latent_dim=args.act_latent_dim,
+            act_decoder_layers=args.act_decoder_layers,
+            act_decoder_heads=args.act_decoder_heads,
+            act_dropout=args.act_dropout,
         )
         
         model = model.to(device)
@@ -602,9 +660,23 @@ def train_worker(rank, world_size, args):
             T_max=args.epochs * len(train_loader) // args.gradient_accumulation
         )
         
-        # 初始化最佳验证损失
+        # 初始化checkpoint恢复信息
         best_val_loss = float('inf')
-        
+        start_epoch = 1
+        global_step = 0
+
+        if args.resume:
+            resume_info = load_checkpoint(
+                args.resume,
+                model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                rank=rank,
+            )
+            start_epoch = resume_info['start_epoch']
+            global_step = resume_info['global_step']
+            best_val_loss = resume_info['best_val_loss']
+
         # DDP包装
         model = DDP(model, device_ids=[rank], find_unused_parameters=False)
         
@@ -617,17 +689,19 @@ def train_worker(rank, world_size, args):
             log_dir = Path('logs/comma_style_improved') / time.strftime('%Y%m%d-%H%M%S')
             writer = SummaryWriter(log_dir)
         
-        # 初始化全局步数
-        global_step = 0
-        
         # 训练循环
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(start_epoch, args.epochs + 1):
             if hasattr(train_sampler, 'set_epoch'):
                 train_sampler.set_epoch(epoch)
             
             # 训练
             model.train()
             epoch_loss = 0.0
+            plan_loss_sum = 0.0
+            kl_loss_sum = 0.0
+            pad_loss_sum = 0.0
+            pad_correct_sum = 0.0
+            pad_total_sum = 0.0
             optimizer.zero_grad()
             
             if rank == 0:
@@ -641,21 +715,72 @@ def train_worker(rank, world_size, args):
                 attention_mask = batch['attention_mask'].to(device)
                 
                 # 前向传播
-                logits, plan = model(input_ids, attention_mask, action_labels)  # ✅ 传递action_labels供调试
-                
+                outputs = model(
+                    input_ids,
+                    attention_mask,
+                    action_labels,
+                    return_dict=True,
+                )  # 返回dict便于后续loss/调试
+                logits = outputs['logits']
+                plan = outputs['plan']
+
                 # 计算改进的loss
                 lm_labels = input_ids if args.lm_weight > 0 else None
                 loss, loss_dict = compute_loss(
-                    logits, plan, lm_labels, action_labels,
+                    outputs,
+                    action_labels,
+                    plan_head_type=args.plan_head_type,
+                    lm_labels=lm_labels,
                     lm_weight=args.lm_weight,
                     plan_weight=args.plan_weight,
+                    kl_weight=args.kl_weight,
+                    pad_weight=args.pad_weight,
                     class_weights=class_weights,
                     use_focal_loss=args.use_focal_loss,
                     gamma=args.gamma,
                     label_smoothing=args.label_smoothing,
-                    device=device
+                    device=device,
                 )
-                
+                plan_loss_sum += loss_dict['plan_bc']
+                if args.plan_head_type == "act":
+                    kl_value = loss_dict.get('kl', 0.0)
+                    pad_value = loss_dict.get('pad', 0.0)
+                    kl_loss_sum += kl_value
+                    pad_loss_sum += pad_value
+                    pad_targets = (action_labels != -100)
+                    pad_probs = torch.sigmoid(outputs['plan_pad_logits'])
+                    pad_pred = (pad_probs > 0.5)
+                    pad_correct_sum += (pad_pred == pad_targets).float().sum().item()
+                    pad_total_sum += pad_targets.numel()
+
+                    debug_metrics = outputs.get('plan_debug_metrics')
+                    if debug_metrics:
+                        if rank == 0 and writer is not None:
+                            writer.add_scalar('train/act_query_offdiag', debug_metrics['query_offdiag'], global_step)
+                            writer.add_scalar('train/act_memory_offdiag', debug_metrics['memory_offdiag'], global_step)
+                            writer.add_scalar('train/act_unique_ratio', debug_metrics['unique_ratio'], global_step)
+
+                    if rank == 0 and (global_step == 0 or global_step % 200 == 0) and batch_idx == 0:
+                        mask_mismatch = ((action_labels == -100) != (~pad_targets)).any().item()
+                        valid_counts = pad_targets.sum(dim=1).float().mean().item()
+                        plan_actions = outputs['plan_actions']
+                        first_step_probs = torch.softmax(plan_actions[:, 0, :], dim=-1)
+                        avg_first_step = first_step_probs.mean(dim=0).detach().cpu()
+                        print("\n🔍 ACT调试: mask 与 one-hot 对齐检查")
+                        print(f"   ├─ mask是否存在不一致: {'是' if mask_mismatch else '否'}")
+                        print(f"   ├─ 每样本有效动作步数(均值): {valid_counts:.2f} / {plan_actions.size(1)}")
+                        print("   └─ 第一时间步平均概率分布 (%):")
+                        for cls_idx, prob in enumerate(avg_first_step):
+                            print(f"      类别 {cls_idx}: {prob.item() * 100:.2f}%")
+                        log_prediction_debug(
+                            plan_actions,
+                            action_labels,
+                            pad_mask=pad_targets,
+                            horizon=plan_actions.size(1),
+                            global_step=global_step,
+                            rank=rank,
+                        )
+
                 loss = loss / args.gradient_accumulation
                 loss.backward()
                 
@@ -669,22 +794,44 @@ def train_worker(rank, world_size, args):
                     
                     if rank == 0 and writer is not None:
                         writer.add_scalar('train/loss_total', loss_dict['total'], global_step)
-                        writer.add_scalar('train/loss_lm', loss_dict['lm'], global_step)
-                        writer.add_scalar('train/loss_action', loss_dict['action'], global_step)
+                        writer.add_scalar('train/loss_autoregressive', loss_dict['autoregressive'], global_step)
+                        writer.add_scalar('train/loss_plan_bc', loss_dict['plan_bc'], global_step)
+                        if args.plan_head_type == "act":
+                            writer.add_scalar('train/loss_kl', loss_dict.get('kl', 0.0), global_step)
+                            writer.add_scalar('train/loss_pad', loss_dict.get('pad', 0.0), global_step)
+                            batch_pad_total = pad_targets.numel()
+                            batch_pad_acc = (pad_pred == pad_targets).float().sum().item() / max(1, batch_pad_total)
+                            writer.add_scalar('train/pad_accuracy', batch_pad_acc, global_step)
+                            if debug_metrics:
+                                writer.add_scalar('train/act_query_offdiag', debug_metrics['query_offdiag'], global_step)
+                                writer.add_scalar('train/act_memory_offdiag', debug_metrics['memory_offdiag'], global_step)
+                                writer.add_scalar('train/act_unique_ratio', debug_metrics['unique_ratio'], global_step)
                         writer.add_scalar('train/lr', optimizer.param_groups[0]['lr'], global_step)
                         
-                        # 每100步打印详细日志
-                        if global_step % 100 == 0:
+                        # 每100个mini-batch打印详细日志
+                        if (batch_idx + 1) % 100 == 0 or (batch_idx == 0 and global_step == 0):
                             print(f"\n📊 Step {global_step} - Loss详细:")
                             print(f"   Total: {loss_dict['total']:.4f}")
-                            print(f"   LM Loss: {loss_dict['lm']:.4f} × {args.lm_weight}")
-                            print(f"   Action Loss: {loss_dict['action']:.4f} × {args.plan_weight}")
+                            print(f"   Autoregressive Loss: {loss_dict['autoregressive']:.4f} × {args.lm_weight}")
+                            print(f"   Plan BC Loss: {loss_dict['plan_bc']:.4f} × {args.plan_weight}")
                             print(f"   LR: {optimizer.param_groups[0]['lr']:.2e}")
                             if args.use_focal_loss:
                                 print(f"   📌 使用Focal Loss (γ={args.gamma})")
                             if args.label_smoothing > 0:
                                 print(f"   📌 标签平滑: α={args.label_smoothing}")
-                        
+                            if args.plan_head_type == "act":
+                                print(f"   📌 KL Loss: {loss_dict.get('kl', 0.0):.4f} × {args.kl_weight}")
+                                print(f"   📌 Pad Loss: {loss_dict.get('pad', 0.0):.4f} × {args.pad_weight}")
+                                print(f"   📌 Pad Accuracy: {batch_pad_acc * 100:.2f}%")
+                                log_prediction_debug(
+                                    outputs['plan_actions'],
+                                    action_labels,
+                                    pad_mask=pad_targets,
+                                    horizon=outputs['plan_actions'].size(1),
+                                    global_step=global_step,
+                                    rank=rank,
+                                )
+
                         # 打印调试信息
                         #log_prediction_debug(plan, action_labels, epoch, rank=rank)
                 
@@ -693,18 +840,41 @@ def train_worker(rank, world_size, args):
                 if rank == 0 and hasattr(pbar, 'set_postfix'):
                     pbar.set_postfix({
                         'loss': f'{loss_dict["total"]:.4f}',
-                        'action': f'{loss_dict["action"]:.4f}'
+                        'plan_bc': f'{loss_dict["plan_bc"]:.4f}',
+                        **(
+                            {
+                                'kl': f'{loss_dict.get("kl", 0.0):.4f}',
+                                'pad_loss': f'{loss_dict.get("pad", 0.0):.4f}',
+                                'pad_acc': f'{(pad_correct_sum / max(1, pad_total_sum)) * 100:.2f}%'
+                            }
+                            if args.plan_head_type == "act" and pad_total_sum > 0
+                            else {}
+                        ),
                     })
             
+            if rank == 0 and args.plan_head_type == "act" and pad_total_sum > 0:
+                avg_pad_acc = pad_correct_sum / pad_total_sum
+                avg_kl = kl_loss_sum / max(1e-6, len(train_loader))
+                avg_pad_loss = pad_loss_sum / max(1e-6, len(train_loader))
+                print(f"\n📈 Epoch {epoch} 训练汇总 (ACT):")
+                print(f"   ├─ 平均Plan BC Loss: {plan_loss_sum / max(1e-6, len(train_loader)):.4f}")
+                print(f"   ├─ 平均KL Loss: {avg_kl:.4f}")
+                print(f"   ├─ 平均Pad Loss: {avg_pad_loss:.4f}")
+                print(f"   └─ 平均Pad Accuracy: {avg_pad_acc * 100:.2f}%")
+
             # 验证
             model.eval()
             val_loss = 0.0
             val_action_loss = 0.0
+            val_pad_loss = 0.0
+            val_kl_loss = 0.0
             num_batches = 0
             correct_predictions = 0
             total_predictions = 0
             pred_distribution = torch.zeros(9, device=device)
             true_distribution = torch.zeros(9, device=device)
+            val_pad_correct = 0.0
+            val_pad_total = 0.0
             
             with torch.no_grad():
                 for batch in val_loader:
@@ -712,25 +882,51 @@ def train_worker(rank, world_size, args):
                     action_labels = batch['action_labels'].to(device)
                     attention_mask = batch['attention_mask'].to(device)
                     
-                    logits, plan = model(input_ids, attention_mask, action_labels)  # ✅ 传递action_labels供调试
+                    outputs = model(
+                        input_ids,
+                        attention_mask,
+                        action_labels,
+                        return_dict=True,
+                    )
+                    logits = outputs['logits']
                     
                     lm_labels = input_ids if args.lm_weight > 0 else None
                     loss, loss_dict = compute_loss(
-                        logits, plan, lm_labels, action_labels,
+                        outputs,
+                        action_labels,
+                        plan_head_type=args.plan_head_type,
+                        lm_labels=lm_labels,
                         lm_weight=args.lm_weight,
                         plan_weight=args.plan_weight,
+                        kl_weight=args.kl_weight,
+                        pad_weight=args.pad_weight,
                         class_weights=class_weights,
                         use_focal_loss=args.use_focal_loss,
                         gamma=args.gamma,
                         label_smoothing=args.label_smoothing,
-                        device=device
+                        device=device,
                     )
                     
                     val_loss += loss_dict['total']
-                    val_action_loss += loss_dict['action']
+                    val_action_loss += loss_dict['plan_bc']
+                    if args.plan_head_type == "act":
+                        val_pad_loss += loss_dict.get('pad', 0.0)
+                        val_kl_loss += loss_dict.get('kl', 0.0)
+                        pad_targets = (action_labels != -100)
+                        pad_probs = torch.sigmoid(outputs['plan_pad_logits'])
+                        pad_pred = (pad_probs > 0.5)
+                        val_pad_correct += (pad_pred == pad_targets).float().sum().item()
+                        val_pad_total += pad_targets.numel()
+                        debug_metrics = outputs.get('plan_debug_metrics')
+                        if debug_metrics:
+                            if rank == 0 and writer is not None:
+                                writer.add_scalar('val/act_query_offdiag', debug_metrics['query_offdiag'], global_step)
+                                writer.add_scalar('val/act_memory_offdiag', debug_metrics['memory_offdiag'], global_step)
+                                writer.add_scalar('val/act_unique_ratio', debug_metrics['unique_ratio'], global_step)
                     num_batches += 1
                     
                     # 计算准确率
+                    plan = outputs['plan']
                     plan_reshaped = plan.view(-1, 16, 9)
                     for t in range(16):
                         pred_actions = torch.argmax(plan_reshaped[:, t, :], dim=-1)
@@ -752,6 +948,10 @@ def train_worker(rank, world_size, args):
             num_batches_tensor = torch.tensor(num_batches, device=device)
             correct_tensor = torch.tensor(correct_predictions, device=device)
             total_tensor = torch.tensor(total_predictions, device=device)
+            val_pad_loss_tensor = torch.tensor(val_pad_loss, device=device)
+            val_kl_loss_tensor = torch.tensor(val_kl_loss, device=device)
+            val_pad_correct_tensor = torch.tensor(val_pad_correct, device=device)
+            val_pad_total_tensor = torch.tensor(val_pad_total, device=device)
             
             dist.all_reduce(val_loss_tensor, op=dist.ReduceOp.SUM)
             dist.all_reduce(val_action_loss_tensor, op=dist.ReduceOp.SUM)
@@ -760,10 +960,17 @@ def train_worker(rank, world_size, args):
             dist.all_reduce(total_tensor, op=dist.ReduceOp.SUM)
             dist.all_reduce(pred_distribution, op=dist.ReduceOp.SUM)
             dist.all_reduce(true_distribution, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_pad_loss_tensor, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_kl_loss_tensor, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_pad_correct_tensor, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_pad_total_tensor, op=dist.ReduceOp.SUM)
             
             val_loss = val_loss_tensor.item() / num_batches_tensor.item()
             val_action_loss = val_action_loss_tensor.item() / num_batches_tensor.item()
             accuracy = correct_tensor.item() / max(1, total_tensor.item())
+            val_pad_loss_avg = (val_pad_loss_tensor.item() / num_batches_tensor.item()) if args.plan_head_type == "act" and num_batches_tensor.item() > 0 else 0.0
+            val_kl_loss_avg = (val_kl_loss_tensor.item() / num_batches_tensor.item()) if args.plan_head_type == "act" and num_batches_tensor.item() > 0 else 0.0
+            val_pad_accuracy = (val_pad_correct_tensor.item() / max(1, val_pad_total_tensor.item())) if args.plan_head_type == "act" else 0.0
             
             # 计算分布百分比
             pred_dist_pct = pred_distribution / pred_distribution.sum() * 100
@@ -774,6 +981,10 @@ def train_worker(rank, world_size, args):
                 writer.add_scalar('val/loss', val_loss, epoch)
                 writer.add_scalar('val/action_loss', val_action_loss, epoch)
                 writer.add_scalar('val/accuracy', accuracy, epoch)
+                if args.plan_head_type == "act":
+                    writer.add_scalar('val/loss_pad', val_pad_loss_avg, epoch)
+                    writer.add_scalar('val/loss_kl', val_kl_loss_avg, epoch)
+                    writer.add_scalar('val/pad_accuracy', val_pad_accuracy, epoch)
                 
                 for i in range(9):
                     writer.add_scalar(f'val/pred_dist/class_{i}', pred_dist_pct[i].item(), epoch)
@@ -784,6 +995,10 @@ def train_worker(rank, world_size, args):
                 print(f"   ├─ 验证损失: {val_loss:.4f}")
                 print(f"   ├─ 验证准确率: {accuracy * 100:.2f}%")
                 print(f"   ├─ 正确预测: {int(correct_tensor.item())} / {int(total_tensor.item())}")
+                if args.plan_head_type == "act":
+                    print(f"   ├─ 验证KL Loss: {val_kl_loss_avg:.4f}")
+                    print(f"   ├─ 验证Pad Loss: {val_pad_loss_avg:.4f}")
+                    print(f"   └─ 验证Pad Accuracy: {val_pad_accuracy * 100:.2f}%")
                 
                 # 优化配置提醒
                 if args.use_focal_loss:
@@ -887,10 +1102,19 @@ def main():
     parser.add_argument("--n-positions", type=int, default=2607, help="序列长度")
     parser.add_argument("--plan-dim", type=int, default=144, help="Plan输出维度")
     parser.add_argument("--dropout", type=float, default=0.1, help="Dropout比例")
+    parser.add_argument("--plan-head-type", type=str, default="onnx", choices=["onnx", "act"], help="Plan Head 类型")
+    parser.add_argument("--act-horizon", type=int, default=16, help="ACT 预测步数")
+    parser.add_argument("--act-action-dim", type=int, default=9, help="ACT 动作维度")
+    parser.add_argument("--act-latent-dim", type=int, default=32, help="ACT 潜变量维度")
+    parser.add_argument("--act-decoder-layers", type=int, default=2, help="ACT 解码层数")
+    parser.add_argument("--act-decoder-heads", type=int, default=8, help="ACT 解码注意力头数")
+    parser.add_argument("--act-dropout", type=float, default=0.1, help="ACT 解码dropout")
     
     # Loss权重
     parser.add_argument("--lm-weight", type=float, default=0.1, help="语言建模loss权重")
     parser.add_argument("--plan-weight", type=float, default=1.0, help="动作预测loss权重")
+    parser.add_argument("--kl-weight", type=float, default=0.1, help="ACT KL损失权重")
+    parser.add_argument("--pad-weight", type=float, default=0.1, help="ACT padding预测损失权重")
     
     # 改进参数 ✅ 新增
     parser.add_argument("--use-focal-loss", action='store_true', help="使用Focal Loss")
@@ -923,9 +1147,18 @@ def main():
     print(f"  - 嵌入维度: {args.n_embd}")
     print(f"  - Transformer层: {args.n_layer}, 注意力头: {args.n_head}")
     print(f"  - Dropout: {args.dropout}")
+    print(f"  - Plan Head类型: {args.plan_head_type}")
+    if args.plan_head_type == "act":
+        print(f"    · Horizon: {args.act_horizon}, Action Dim: {args.act_action_dim}")
+        print(f"    · Latent Dim: {args.act_latent_dim}, Decoder层: {args.act_decoder_layers}, Heads: {args.act_decoder_heads}")
+        print(f"    · Decoder Dropout: {args.act_dropout}")
+
     print(f"\nLoss权重:")
     print(f"  - LM权重: {args.lm_weight}")
     print(f"  - Plan权重: {args.plan_weight}")
+    if args.plan_head_type == "act":
+        print(f"  - KL权重: {args.kl_weight}")
+        print(f"  - Padding权重: {args.pad_weight}")
     print(f"\n✨ 改进优化参数:")
     print(f"  - Focal Loss: {args.use_focal_loss} (Gamma: {args.gamma if args.use_focal_loss else 'N/A'})")
     print(f"  - 标签平滑: {args.label_smoothing}")
